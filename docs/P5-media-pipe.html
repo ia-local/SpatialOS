@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cat's Cradle AI - Version Native Stable</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            background-color: #05050a;
+            overflow: hidden;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', Arial, sans-serif;
+        }
+
+        #canvas-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* La vidéo reste cachée, on gère le rendu via le Canvas */
+        #webcam-video {
+            display: none;
+        }
+
+        #loading-ui {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00f3ff;
+            text-align: center;
+            pointer-events: none;
+            transition: opacity 0.5s ease;
+            z-index: 10;
+        }
+
+        .spinner {
+            border: 4px solid rgba(0, 243, 255, 0.1);
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            border-left-color: #00f3ff;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 15px auto;
+            box-shadow: 0 0 15px rgba(0, 243, 255, 0.5);
+        }
+
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div id="loading-ui">
+        <div class="spinner"></div>
+        <h2>INITIALISATION DU RÉSEAU NEURONAL...</h2>
+        <p>Veuillez autoriser l'accès à votre caméra.</p>
+    </div>
+
+    <video id="webcam-video" playsinline></video>
+    <div id="canvas-container"></div>
+
+    <script>
+        let videoElement;
+        let hands;
+        let camera;
+        let trackedHandsData = [];
+        let p5Canvas;
+        
+        // Index des extrémités des doigts
+        const TIP_INDICES = [4, 8, 12, 16, 20];
+
+        function setup() {
+            p5Canvas = createCanvas(windowWidth, windowHeight);
+            p5Canvas.parent('canvas-container');
+            
+            videoElement = document.getElementById('webcam-video');
+
+            // Initialisation de MediaPipe Hands
+            hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            hands.onResults(onHandResults);
+
+            // Gestion hardware de la caméra
+            camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({ image: videoElement });
+                },
+                width: 1280,
+                height: 720
+            });
+            
+            camera.start()
+                .then(() => {
+                    // Retrait de l'interface de chargement
+                    let ui = document.getElementById('loading-ui');
+                    if (ui) {
+                        ui.style.opacity = 0;
+                        setTimeout(() => ui.remove(), 500);
+                    }
+                })
+                .catch(err => {
+                    let title = document.querySelector('#loading-ui h2');
+                    if(title) title.innerText = "ACCÈS CAMÉRA REFUSÉ";
+                    console.error("Erreur d'initialisation caméra: ", err);
+                });
+
+            frameRate(60);
+        }
+
+        function draw() {
+            background(5, 5, 10);
+            
+            // SÉCURITÉ : On vérifie que la vidéo possède des dimensions valides avant traitement
+            if (!videoElement || videoElement.videoWidth === 0 || videoElement.videoHeight === 0) {
+                return; 
+            }
+
+            // Récupération du contexte de dessin natif du navigateur (Évite le bug p5.js)
+            let ctx = p5Canvas.drawingContext;
+
+            // 1. Rendu du flux caméra en arrière-plan (Effet miroir natif)
+            ctx.save();
+            
+            // Configuration de l'opacité (remplace le tint() de p5)
+            ctx.globalAlpha = 0.15; 
+            
+            // Application de la matrice miroir
+            ctx.translate(width, 0);
+            ctx.scale(-1, 1);
+
+            // Calcul du ratio de couverture (équivalent CSS object-fit: cover)
+            let videoRatio = videoElement.videoWidth / videoElement.videoHeight;
+            let canvasRatio = width / height;
+            let renderW, renderH, xOffset, yOffset;
+
+            if (canvasRatio > videoRatio) {
+                renderW = width;
+                renderH = width / videoRatio;
+                xOffset = 0;
+                yOffset = (height - renderH) / 2;
+            } else {
+                renderH = height;
+                renderW = height * videoRatio;
+                xOffset = (width - renderW) / 2;
+                yOffset = 0;
+            }
+            
+            // Dessin direct en API Canvas 2D pure (Zéro erreur de type possible)
+            ctx.drawImage(videoElement, xOffset, yOffset, renderW, renderH);
+            ctx.restore(); // Réinitialise l'opacité et les transformations pour la suite
+
+            let leftHand = null;
+            let rightHand = null;
+
+            // 2. Récupération des repères des mains
+            if (trackedHandsData && trackedHandsData.multiHandLandmarks) {
+                for (let i = 0; i < trackedHandsData.multiHandLandmarks.length; i++) {
+                    let landmarks = trackedHandsData.multiHandLandmarks[i];
+                    let handedness = trackedHandsData.multiHandedness[i].label; 
+                    
+                    // Passage des coordonnées relatives [0,1] aux pixels réels de l'écran
+                    let points = landmarks.map(pt => ({
+                        x: lerp(0, width, 1 - pt.x), // Compensation de l'effet miroir
+                        y: lerp(0, height, pt.y)
+                    }));
+
+                    if (handedness === 'Left') leftHand = points;
+                    if (handedness === 'Right') rightHand = points;
+
+                    drawHandJoints(points, handedness);
+                }
+            }
+
+            // 3. Génération du jeu de ficelle interactif
+            if (leftHand && rightHand) {
+                drawCradleStrings(leftHand, rightHand);
+            }
+        }
+
+        function drawHandJoints(points, side) {
+            let ctx = p5Canvas.drawingContext;
+            let neonColor = side === 'Left' ? 'rgba(0, 243, 255, 1)' : 'rgba(255, 0, 128, 1)';
+            
+            push();
+            ctx.save();
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = neonColor;
+            
+            for (let pt of points) {
+                fill(255);
+                noStroke();
+                circle(pt.x, pt.y, 7);
+            }
+            ctx.restore();
+            pop();
+        }
+
+        function drawCradleStrings(leftHand, rightHand) {
+            let ctx = p5Canvas.drawingContext;
+            
+            // Calcul de l'écartement global
+            let d = dist(leftHand[0].x, leftHand[0].y, rightHand[0].x, rightHand[0].y);
+            let maxDist = Math.max(width * 0.6, 500);
+            let extensionFactor = constrain(d / maxDist, 0, 1);
+            
+            let strokeThickness = lerp(3.5, 1.2, extensionFactor); 
+            let dynamicGlow = lerp(8, 25, extensionFactor);
+
+            ctx.save();
+            ctx.shadowBlur = dynamicGlow;
+            strokeWeight(strokeThickness);
+            noFill();
+
+            for (let i = 0; i < TIP_INDICES.length; i++) {
+                let ptA = leftHand[TIP_INDICES[i]];
+                
+                // Connexions croisées
+                let targetIndices = [
+                    TIP_INDICES[i],
+                    TIP_INDICES[(i + 1) % TIP_INDICES.length],
+                    TIP_INDICES[(i - 1 + TIP_INDICES.length) % TIP_INDICES.length]
+                ];
+
+                for (let targetIdx of targetIndices) {
+                    let ptB = rightHand[targetIdx];
+                    
+                    let gradient = ctx.createLinearGradient(ptA.x, ptA.y, ptB.x, ptB.y);
+                    
+                    let stopColor1 = color(`hsl(${180 + extensionFactor * 40}, 100%, 60%)`);
+                    let stopColor2 = color(`hsl(${320 - extensionFactor * 40}, 100%, 50%)`);
+                    let stopColor3 = color(`hsl(${50 + extensionFactor * 20}, 100%, 50%)`);
+
+                    gradient.addColorStop(0, stopColor1.toString());
+                    gradient.addColorStop(0.5, stopColor3.toString());
+                    gradient.addColorStop(1, stopColor2.toString());
+                    
+                    ctx.strokeStyle = gradient;
+                    ctx.shadowColor = stopColor1.toString();
+
+                    // Fléchissement de la corde (physique simulée)
+                    let midX = (ptA.x + ptB.x) / 2;
+                    let midY = (ptA.y + ptB.y) / 2 + lerp(50, -5, extensionFactor); 
+
+                    beginShape();
+                    vertex(ptA.x, ptA.y);
+                    quadraticVertex(midX, midY, ptB.x, ptB.y);
+                    endShape();
+                }
+            }
+            ctx.restore();
+        }
+
+        function onHandResults(results) {
+            trackedHandsData = results;
+        }
+
+        function windowResized() {
+            resizeCanvas(windowWidth, windowHeight);
+        }
+    </script>
+</body>
+</html>

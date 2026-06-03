@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spatial OS - Core</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <link rel="stylesheet" href="css/studio.css">
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="loading-ui">
+            <div class="spinner"></div>
+            <h2>INITIALISATION SYSTÈME...</h2>
+            <p>En attente du flux optique.</p>
+        </div>
+    </div>
+
+    <video id="webcam-video" playsinline></video>
+    <div id="canvas-container"></div>
+
+    <script src="js/app.js"></script>
+    <script src="js/ui.js"></script>
+    <script src="js/paintEngine.js"></script>
+    <script src="js/gesture.js"></script>
+
+</body>
+</html>
